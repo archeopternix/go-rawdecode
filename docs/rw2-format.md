@@ -3,15 +3,18 @@
 ## Verified encoding
 
 The decoder accepts the Panasonic DMC-LX10 and DMC-LX15 with compression
-34316, PanasonicRawVersion `0360`, RawFormat 4, and 12-bit samples. Other
-camera models return `ErrUnsupportedCamera`, and another encoding on a
-decode-candidate model returns `ErrUnsupportedCompression`. A separate
-DMC-LX9 file has yet to be verified.
+34316, PanasonicRawVersion `0360`, RawFormat 4, and 12-bit samples.
+DMC-LX9 coverage is recognition and metadata. For an RW2 decode candidate,
+malformed or missing encoding tags return `ErrCorrupt`. A well-formed
+encoding outside the verified combination returns `ErrUnsupportedCompression`.
+Decode requests for other RW2 camera models return `ErrUnsupportedCamera`.
 
 The container starts with `49 49 55 00`. Its first directory pointer and
 referenced values use little-endian, file-relative offsets. The compressed
 payload starts at tag `0x0118`. Both verified files have a sentinel
 StripOffsets value of `0xffffffff` and StripByteCounts of zero.
+Directory traversal follows next-IFD links and SubIFDs, including the root's
+SubIFDs, under the TIFF directory count, depth, and byte limits.
 
 The payload is divided into 16,384-byte blocks. Logical packet order starts
 at physical byte 8,184 of each block, runs to its end, then wraps to its
@@ -100,3 +103,12 @@ working set in a separate run without preview.
 Go 1.27.3 verification passed with `CGO_ENABLED=0`. The library built on
 Windows amd64 and cross-built for Linux amd64 and macOS arm64.
 `gofmt -l`, `go vet ./...`, and `go mod verify` reported no problems.
+
+The follow-up manual check used in-memory copies of `docs/Test.RW2` to
+exercise nested SubIFDs, cycles, bounds, directory limits, and a directory
+overlapping the sensor payload. A valid nested directory after the raster
+preserved metadata and all samples. Missing or malformed encoding tags
+returned `ErrCorrupt`. Well-formed alternative RAW versions, compression
+values, RawFormat values, and bit depths returned `ErrUnsupportedCompression`.
+Both full-raster comparisons still matched the references, and the requested
+LX15 preview still matched the embedded JPEG byte for byte.

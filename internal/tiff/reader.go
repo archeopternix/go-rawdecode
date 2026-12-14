@@ -57,19 +57,28 @@ func (s Source) ReadAt(buf []byte, offset uint64) error {
 
 type Reader struct {
 	Source
-	Order       binary.ByteOrder
-	remaining   uint64
-	metadataEnd uint64
-	seen        map[uint32]bool
+	Order     binary.ByteOrder
+	remaining uint64
+	metadata  []metadataRange
+	seen      map[uint32]bool
 }
+
+type metadataRange struct{ start, end uint64 }
 
 func New(source Source, order binary.ByteOrder, metadataLimit uint64) *Reader {
 	return &Reader{Source: source, Order: order, remaining: metadataLimit, seen: make(map[uint32]bool)}
 }
 
-// MetadataEnd is the end of the furthest directory or referenced field read.
-func (r *Reader) MetadataEnd() uint64 {
-	return r.metadataEnd
+// MetadataOverlaps reports whether a validated, nonempty file span overlaps
+// a directory or an out-of-line metadata value read so far.
+func (r *Reader) MetadataOverlaps(offset, length uint64) bool {
+	end := offset + length
+	for _, span := range r.metadata {
+		if offset < span.end && span.start < end {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Reader) Visited(offset uint32) bool {
@@ -127,7 +136,7 @@ func (r *Reader) Directory(offset uint32) (Directory, error) {
 		return dir, err
 	}
 	r.seen[offset] = true
-	r.metadataEnd = max(r.metadataEnd, start+2+length)
+	r.metadata = append(r.metadata, metadataRange{start, start + 2 + length})
 	dir.Entries = make(map[uint16]Entry, count)
 	for i := 0; i < count; i++ {
 		field := data[i*12 : (i+1)*12]
@@ -221,7 +230,7 @@ func (r *Reader) Bytes(e Entry) ([]byte, error) {
 	if err := r.ReadAt(data, offset); err != nil {
 		return nil, err
 	}
-	r.metadataEnd = max(r.metadataEnd, offset+length)
+	r.metadata = append(r.metadata, metadataRange{offset, offset + length})
 	return data, nil
 }
 

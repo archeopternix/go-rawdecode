@@ -44,16 +44,14 @@ func readRW2(found identified, opts Options, info *Info) (rw2File, error) {
 	r := found.reader
 	entries := found.root.Entries
 	f := rw2File{reader: r, preview: entries[tagPreview]}
-	f.rawFormat, _ = r.Uint(entries[tagRawFormat])
-	f.rawOffset, _ = r.Uint(entries[tagRawOffset])
+	if offset := entries[tagRawOffset]; offset.Type == 4 {
+		f.rawOffset, _ = r.Uint(offset)
+	}
 
 	meta := &info.Metadata
 	meta.Make, meta.Model = found.Make, found.Model
-	meta.Compression, _ = r.Uint(entries[tagCompression])
-	var err error
-	meta.RawVersion, err = r.Text(entries[tagRawVersion])
-	if err != nil {
-		return f, fmt.Errorf("RW2 version: %w", err)
+	if err := f.readEncoding(entries, info); err != nil {
+		return f, err
 	}
 	if orientation, ok := r.Uint(entries[0x0112]); ok && orientation >= 1 && orientation <= 8 {
 		meta.Orientation = uint16(orientation)
@@ -65,10 +63,6 @@ func readRW2(found identified, opts Options, info *Info) (rw2File, error) {
 	if err := readRW2Exif(r, entries, meta); err != nil {
 		return f, err
 	}
-	if err := r.ImageDirectories(found.root.Next, func(tiff.Directory) error { return nil }); err != nil {
-		return f, err
-	}
-
 	width, _ := r.Uint(entries[tagWidth])
 	height, _ := r.Uint(entries[tagHeight])
 	pixels := uint64(width) * uint64(height)
@@ -76,10 +70,12 @@ func readRW2(found identified, opts Options, info *Info) (rw2File, error) {
 		return f, fmt.Errorf("%w: RW2 sensor dimensions %dx%d", ErrLimit, width, height)
 	}
 	info.Sensor.Width, info.Sensor.Height = int(width), int(height)
-	if bits, ok := r.Uint(entries[tagBits]); ok && bits >= 1 && bits <= 16 {
+	bitsEntry := entries[tagBits]
+	candidate := found.Support == SupportedCandidate
+	if bits, ok := r.Uint(bitsEntry); ok && bits >= 1 && bits <= 16 && (!candidate || bitsEntry.Type == 3) {
 		info.Sensor.BitsPerSample = uint8(bits)
-	} else if found.Support == SupportedCandidate {
-		return f, fmt.Errorf("%w: invalid RW2 bit depth", ErrCorrupt)
+	} else if candidate {
+		return f, fmt.Errorf("%w: invalid RW2 bit depth tag %#04x", ErrCorrupt, tagBits)
 	}
 	if err := readActiveArea(r, entries, info); err != nil {
 		return f, err
@@ -87,7 +83,7 @@ func readRW2(found identified, opts Options, info *Info) (rw2File, error) {
 	cfa, _ := r.Uint(entries[tagCFA])
 	info.Sensor.CFA = bayerPattern(cfa)
 	if len(info.Sensor.CFA.Pattern) == 0 {
-		if found.Support == SupportedCandidate {
+		if candidate {
 			return f, fmt.Errorf("%w: invalid RW2 CFA code %d", ErrCorrupt, cfa)
 		}
 		info.Warnings = append(info.Warnings, "RW2 CFA pattern unavailable")
@@ -95,6 +91,34 @@ func readRW2(found identified, opts Options, info *Info) (rw2File, error) {
 	}
 	readCalibration(r, entries, f.isV4(*info), info)
 	return f, nil
+}
+
+func (f *rw2File) readEncoding(entries map[uint16]tiff.Entry, info *Info) error {
+	r := f.reader
+	compression, rawFormat := entries[tagCompression], entries[tagRawFormat]
+	version := entries[tagRawVersion]
+	info.Metadata.Compression, _ = r.Uint(compression)
+	f.rawFormat, _ = r.Uint(rawFormat)
+	candidate := info.Detection.Support == SupportedCandidate
+	if candidate {
+		switch {
+		case compression.Type != 3 || compression.Count != 1:
+			return fmt.Errorf("%w: invalid RW2 compression tag %#04x", ErrCorrupt, tagCompression)
+		case rawFormat.Type != 3 || rawFormat.Count != 1:
+			return fmt.Errorf("%w: invalid RW2 RawFormat tag %#04x", ErrCorrupt, tagRawFormat)
+		case version.Type != 7 || version.Count != 4:
+			return fmt.Errorf("%w: invalid RW2 version tag %#04x", ErrCorrupt, tagRawVersion)
+		}
+	}
+	text, err := r.Text(version)
+	if err != nil {
+		return fmt.Errorf("RW2 version: %w", err)
+	}
+	if candidate && (len(text) != 4 || strings.ContainsFunc(text, func(c rune) bool { return c < '0' || c > '9' })) {
+		return fmt.Errorf("%w: invalid RW2 version %q in tag %#04x", ErrCorrupt, text, tagRawVersion)
+	}
+	info.Metadata.RawVersion = text
+	return nil
 }
 
 func readRW2Exif(r *tiff.Reader, root map[uint16]tiff.Entry, meta *Metadata) error {
@@ -237,11 +261,10 @@ func (f rw2File) decode(info Info) ([]uint16, error) {
 		return nil, fmt.Errorf("%w: %s, compression %d, RAW version %q, RawFormat %d, %d bits",
 			ErrUnsupportedCompression, info.Metadata.Model, info.Metadata.Compression, info.Metadata.RawVersion, f.rawFormat, info.Sensor.BitsPerSample)
 	}
-	offset := uint64(f.rawOffset)
-	if offset < f.reader.MetadataEnd() {
-		return nil, fmt.Errorf("%w: RW2 RAW offset %d overlaps metadata", ErrCorrupt, offset)
+	if f.rawOffset < 8 {
+		return nil, fmt.Errorf("%w: invalid RW2 payload offset tag %#04x", ErrCorrupt, tagRawOffset)
 	}
-	return rw2.DecodeV4(f.reader.Source, offset, info.Sensor.Width, info.Sensor.Height)
+	return rw2.DecodeV4(f.reader, uint64(f.rawOffset), info.Sensor.Width, info.Sensor.Height)
 }
 
 func (f rw2File) previewJPEG(maxBytes int64, info *Info) []byte {

@@ -103,10 +103,18 @@ func identifyTIFF(source tiff.Source, header []byte, order binary.ByteOrder, for
 			return found, fmt.Errorf("%w: invalid CR2 RAW IFD offset %d", ErrCorrupt, rawIFD)
 		}
 	}
+	if first < 8 {
+		return found, fmt.Errorf("%w: invalid %s IFD offset %d", ErrCorrupt, found.Format, first)
+	}
 	reader := tiff.New(source, order, limit)
 	if found.Format == RW2 {
-		root, err := reader.Directory(first)
-		if err != nil {
+		var root tiff.Directory
+		if err := reader.ImageDirectories(first, func(dir tiff.Directory) error {
+			if root.Entries == nil {
+				root = dir
+			}
+			return nil
+		}); err != nil {
 			return found, err
 		}
 		found.reader, found.root = reader, root
@@ -141,9 +149,6 @@ func identifyTIFF(source tiff.Source, header []byte, order binary.ByteOrder, for
 			}
 		}
 		return found, nil
-	}
-	if first < 8 {
-		return found, fmt.Errorf("%w: invalid %s IFD offset %d", ErrCorrupt, found.Format, first)
 	}
 	err := classifyTIFF(reader, first, rawIFD, &found.Detection)
 	return found, err

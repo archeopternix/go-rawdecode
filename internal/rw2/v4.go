@@ -15,15 +15,19 @@ const (
 )
 
 // DecodeV4 decodes the 12-bit split-block variant of Panasonic RawFormat 4.
-func DecodeV4(source tiff.Source, offset uint64, width, height int) ([]uint16, error) {
+func DecodeV4(source *tiff.Reader, offset uint64, width, height int) ([]uint16, error) {
 	if width <= 0 || height <= 0 || width%v4PacketSamples != 0 {
 		return nil, fmt.Errorf("%w: invalid RW2 V4 dimensions %dx%d", tiff.ErrCorrupt, width, height)
 	}
 	count := width * height
 	packetCount := uint64(count / v4PacketSamples)
 	blocks := (packetCount*v4PacketBytes + v4BlockBytes - 1) / v4BlockBytes
-	if !source.Contains(offset, blocks*v4BlockBytes) {
+	length := blocks * v4BlockBytes
+	if !source.Contains(offset, length) {
 		return nil, fmt.Errorf("%w: incomplete RW2 V4 payload at offset %d", tiff.ErrCorrupt, offset)
+	}
+	if source.MetadataOverlaps(offset, length) {
+		return nil, fmt.Errorf("%w: RW2 V4 payload at offset %d overlaps metadata", tiff.ErrCorrupt, offset)
 	}
 
 	samples := make([]uint16, count)

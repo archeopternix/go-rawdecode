@@ -5,7 +5,7 @@ See [RW2 format and validation](rw2-format.md) for the implemented variant,
 sample comparisons, and current coverage.
 
 ## 1. Mission and boundaries
-Build a standalone, idiomatic Go module `github.com/archeopternix/go-rawdecode` with package `rawdecode` that identifies camera RAW formats from file content and decodes Panasonic RW2 into original sensor samples and typed metadata. First release targets Panasonic DMC-LX10, DMC-LX15 and DMC-LX9. Expand Panasonic coverage only after sample-based validation. Recognition of other formats does not imply decoding support.
+Build a standalone, idiomatic Go module `github.com/archeopternix/go-rawdecode` with package `rawdecode` that identifies camera RAW formats from file content and decodes Panasonic RW2 into original sensor samples and typed metadata. The first release targets sensor decoding for DMC-LX10 and DMC-LX15. DMC-LX9 coverage is recognition and metadata. Expand sensor decoding after sample-based validation.
 
 No GUI, CLI, PNG export, demosaicing, white balance application, exposure adjustment, denoising, geometric corrections, AI, filter pipeline or modifications to pcdgopng in this delivery. Do not register with image.RegisterFormat: a Bayer mosaic is not a developed RGB image. Never substitute an embedded JPEG for sensor data.
 
@@ -165,7 +165,7 @@ Panasonic uses TIFF-like directories with a different version marker (commonly `
 Initial tag map to verify against current documentation and real files: sensor width/height 0x0002/0x0003; borders 0x0004–0x0007; CFA 0x0009; bit depth 0x000a; compression 0x000b; black levels 0x001c–0x001e; WB levels 0x0024–0x0026; preview 0x002e; make/model 0x010f/0x0110; orientation 0x0112; strip offsets/counts 0x0111/0x0117; RAW offset 0x0118; EXIF pointer 0x8769. Values and meanings can vary by generation; confirm crop boundary convention and offset rules. CFA code 1/2/3/4 corresponds to RGGB/GRBG/GBRG/BGGR as documented; do not hardcode BGGR. Validate against sample and preserve original sensor phase. Read EXIF exposure and capture data, preserve unknown timezone rather than assigning UTC. White levels are not necessarily (1<<bits)-1; distinguish documented saturation from linearity limit. Do not interpret undocumented tags as known values.
 
 ### 5.2 Compression dispatch and implementation gate
-Panasonic compression identifiers include 34316, 34826, 34828 and 34830 in public tag documentation. They are not sufficient by themselves to determine every bitstream revision. Before writing decompression code, inspect actual LX10/LX15/LX9 RAW headers and the reference decoder dispatch for matching model, RAW version, compression, payload offsets, packing and bit depth. Record the evidence in docs/rw2-format.md. A genuine LX-family RW2 sample is mandatory to claim support. If unavailable, implement parser/probe and return ErrUnsupportedCompression until verified; do not fabricate a codec mapping.
+Panasonic compression identifiers include 34316, 34826, 34828 and 34830 in public tag documentation. Before writing decompression code, inspect genuine RAW files and reference decoder dispatch for matching model, RAW version, compression, payload offsets, packing and bit depth. Record the evidence in docs/rw2-format.md. An unverified camera returns `ErrUnsupportedCamera`. A decode-candidate camera with a well-formed, unverified encoding returns `ErrUnsupportedCompression`. Missing or malformed required encoding tags return `ErrCorrupt`.
 
 Implement only verified LX variant(s) first, with a specific internal function per encoding. Derive block layout, bit ordering, predictor resets, signed delta handling, row/block alignment, payload padding and tail behavior from documented format facts or compatible references. Keep bitreader bounded and explicit. Validate sample range, exact sample count and complete rows; legal padding must be documented. Unsupported generation returns typed error including model, compression and RAW version. Never route a newer compression to a legacy decoder speculatively. Add older unpacked/packed Panasonic or newer compressed variants only after obtaining relevant samples. No claim of broad RW2 support until support matrix is proven.
 
@@ -218,7 +218,7 @@ A directory with identical basenames .PCD and .RW2 must still trigger existing o
 
 1. Inspect target repository and AGENTS.md, confirm module name and license, document dependency/provenance decisions. Create minimal package skeleton and public contracts.
 2. Implement bounded header and directory reader, format identification and file wrappers. Document ambiguity and error rules.
-3. Implement Panasonic metadata and payload selection. Acquire legally usable LX10/LX15/LX9 samples and document verified codec facts. If none are available, stop at metadata and report blocker honestly.
+3. Implement Panasonic metadata and payload selection. Use genuine, legally usable LX10 and LX15 samples to document the verified encoding. Retain recognition and metadata coverage for LX9.
 4. Implement exact verified decompressor, raw sample raster, calibration mapping and optional preview extraction. Validate cancellation and limits.
 5. Add recognition-only formats from positive evidence. Document support matrix by camera/variant and known limitations.
 6. Run gofmt, go build ./..., go vet ./..., go mod verify with CGO_ENABLED=0. Cross-build package for Windows amd64, Linux amd64 and macOS arm64. Do not add test files without explicit permission. Report commands and actual results; do not claim success for unrun commands.
@@ -245,4 +245,4 @@ Manually exercise renamed files, normal TIFF/JPEG/PNG, recognized unsupported fo
 - RawSpeed camera support (lists LX15 and LX9/LX10 aliases): https://darktable-org.github.io/rawspeed/CameraSupport.html
 - Reference implementation candidates for further inspection and license audit: https://github.com/darktable-org/rawspeed and https://github.com/LibRaw/LibRaw . Their existence does not establish a license-compatible port or exact LX codec mapping.
 
-The [implementation record](rw2-format.md) tracks verified encoding and recognition evidence. A genuine DMC-LX9 sample, saturation calibration, and the final module license designation remain open.
+The [implementation record](rw2-format.md) tracks verified encoding and recognition evidence. Saturation calibration and the final module license designation remain open.
