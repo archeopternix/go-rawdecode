@@ -1,0 +1,15 @@
+go-rawdecode
+
+See LICENSE for the GNU General Public License version 2 text included in
+this repository. The GPL-2.0-only designation in the implementation
+specification remains subject to project owner confirmation.
+
+This Go implementation uses the standard library. The sources linked in
+docs/rw2-format.md informed format identification and comparison of
+observed file structures. The repository code incorporates no reference
+decoder source, binary, or camera profile tables. dcraw 9.28 was built
+separately for manual verification.
+
+The local docs/Test.RW2 sample was supplied for validation. The raw.pixls.us
+samples referenced in the validation record are separately distributed by
+that archive with CC0 designation.

@@ -1,8 +1,11 @@
-# raw_decode_go — Codex implementation specification
+# go-rawdecode — Codex implementation specification
 Version 1.0 | 2026-12-14 | Decoder only
 
+See [RW2 format and validation](rw2-format.md) for the implemented variant,
+sample comparisons, and current coverage.
+
 ## 1. Mission and boundaries
-Build a standalone, idiomatic Go module `github.com/archeopternix/raw_decode_go` that identifies camera RAW formats from file content and decodes Panasonic RW2 into original sensor samples and typed metadata. First release targets Panasonic DMC-LX10, DMC-LX15 and DMC-LX9. Expand Panasonic coverage only after sample-based validation. Recognition of other formats does not imply decoding support.
+Build a standalone, idiomatic Go module `github.com/archeopternix/go-rawdecode` with package `rawdecode` that identifies camera RAW formats from file content and decodes Panasonic RW2 into original sensor samples and typed metadata. First release targets Panasonic DMC-LX10, DMC-LX15 and DMC-LX9. Expand Panasonic coverage only after sample-based validation. Recognition of other formats does not imply decoding support.
 
 No GUI, CLI, PNG export, demosaicing, white balance application, exposure adjustment, denoising, geometric corrections, AI, filter pipeline or modifications to pcdgopng in this delivery. Do not register with image.RegisterFormat: a Bayer mosaic is not a developed RGB image. Never substitute an embedded JPEG for sensor data.
 
@@ -13,21 +16,19 @@ Proposed license GPL-2.0-only to align with pcdgopng, subject to owner approval 
 ## 2. Package structure
 
 ```text
-raw_decode_go/
+go-rawdecode/
   go.mod
   LICENSE
   NOTICE
   README.md
-  AGENTS.md
   format.go         # Format, detection and support status
   decoder.go        # public entry points, validation, dispatch
   sensor.go         # sensor buffer, CFA and calibration types
   metadata.go       # typed metadata
   errors.go         # error classification
   internal/tiff/    # bounded TIFF-like reader, directory traversal
-  internal/rw2/     # Panasonic header, tag and payload interpretation
-  internal/bitio/   # bounded bit reading, only if justified
-  internal/probe/   # other RAW signatures and TIFF classification
+  rw2.go            # Panasonic tag, metadata and payload interpretation
+  internal/rw2/     # Panasonic sensor compression decoder
   docs/             # format notes, support matrix, provenance
 ```
 
@@ -36,7 +37,7 @@ Avoid cyclic dependencies: internal packages return their own minimal parsed str
 ## 3. Public API contract
 
 ```go
-package raw
+package rawdecode
 
 import (
     "context"
@@ -135,7 +136,7 @@ func Decode(ctx context.Context, r io.ReaderAt, size int64, opts Options) (*Resu
 func DecodeFile(ctx context.Context, path string, opts Options) (*Result, error)
 ```
 
-These are proposed signatures, not existing APIs. File wrappers open read-only, stat, defer close, and call ReaderAt variants. Caller owns supplied reader; do not close or retain it. `Decode` is synchronous and context-aware; callers may schedule goroutines. Return owned slices, immutable by convention, no shared buffers. Zero options yield safe defaults. Negative limits invalid. Detect returns Unknown for unrecognized content, typed corruption for a recognized but invalid header; RecognizedOnly is not an error until Decode. SupportedCandidate means dispatch is available for the identified model, not that every file is guaranteed supported. ReadMetadata does not decompress pixels; other formats may return detection plus ErrUnsupportedFormat. No partial sensor result on failure. Preserve native code values; no stretching to 16 bits, no black subtraction, crop or rotation. Missing calibration stays nil, never invented. ActiveAreaKnown distinguishes unknown crop; use full bounds only as explicit fallback for consumers. Validate pattern phase if a later consumer crops. Unknown or invalid mandatory CFA is an error for supported Bayer decode. Document exact calibration semantics and warnings.
+File wrappers open read-only, stat, defer close, and call ReaderAt variants. Caller owns supplied reader; do not close or retain it. `Decode` is synchronous and context-aware; callers may schedule goroutines. Return owned slices, immutable by convention, no shared buffers. Zero options yield safe defaults. Negative limits invalid. Detect returns Unknown for unrecognized content, typed corruption for a recognized but invalid header; RecognizedOnly is not an error until Decode. SupportedCandidate means dispatch is available for the identified model, not that every file is guaranteed supported. ReadMetadata does not decompress pixels; other formats may return detection plus ErrUnsupportedFormat. No partial sensor result on failure. Preserve native code values; no stretching to 16 bits, no black subtraction, crop or rotation. Missing calibration stays nil, never invented. ActiveAreaKnown distinguishes unknown crop; use full bounds only as explicit fallback for consumers. Validate pattern phase if a later consumer crops. Unknown or invalid mandatory CFA is an error for supported Bayer decode. Document exact calibration semantics and warnings.
 
 Future formats may require multi-plane, non-Bayer, or linear RAW; do not claim current Result supports them. Evolve API explicitly before implementing them.
 
@@ -183,7 +184,7 @@ Inspected main branch via GitHub on 2026-12-14. README and go.mod confirm shared
 func Decode(ctx context.Context, source string, cfg Options) (*pcd.Result, error)
 ```
 
-It calls `pcd.DecodeFile(ctx, source, pcd.Options{Resolution: cfg.Resolution, BitDepth: cfg.Depth, Strict: cfg.Strict, ColorSpace: pcd.SRGB, WhiteBalance: pcd.D65})`. It validates resolution, color space and concrete image type (`*image.NRGBA64` or `*image.NRGBA`). A RAW mosaic is incompatible with this contract; do not return it as pcd.Result or label it sRGB. Do not make raw_decode_go depend on pcdgopng or pcd_decode_go.
+It calls `pcd.DecodeFile(ctx, source, pcd.Options{Resolution: cfg.Resolution, BitDepth: cfg.Depth, Strict: cfg.Strict, ColorSpace: pcd.SRGB, WhiteBalance: pcd.D65})`. It validates resolution, color space and concrete image type (`*image.NRGBA64` or `*image.NRGBA`). The consumer needs a developed RGB image here. Keep go-rawdecode independent of pcdgopng and pcd_decode_go.
 
 Future integration should insert a format dispatcher at this boundary, backed by an independently implemented RAW developer. Proposed consumer-owned neutral result:
 
@@ -194,12 +195,12 @@ type DecodedImage struct {
     Depth int
     Format string
     PCD *pcd.Result // optional compatibility metadata, not used for RAW
-    RAW *raw.Info   // metadata only; do not retain full sensor raster
+    RAW *rawdecode.Info // source metadata
     Warnings []string
 }
 ```
 
-Prefer PCD metadata plus resolution fields instead of retaining the entire pcd.Result if that simplifies ownership. Keep PCD behavior unchanged. RAW route: DetectFile (or probe shared file handle) -> raw.Decode -> future developer (black correction, demosaic, color transform, white balance, tone mapping, crop/orientation) -> concrete NRGBA64/NRGBA -> neutral result. Only after actual color transform may PNG be marked sRGB/D65. Preserve original RW2 separately. A RAW decoder alone cannot produce a correct RGB PNG; the developer is explicitly outside v1.
+Prefer PCD metadata plus resolution fields instead of retaining the entire pcd.Result if that simplifies ownership. Keep PCD behavior unchanged. The RAW route starts with `rawdecode.DetectFile` or a probe of a shared file handle, then calls `rawdecode.Decode`. A future RAW developer applies black correction, demosaicing, color transform, white balance, tone mapping, crop and orientation before supplying NRGBA64 or NRGBA to the consumer. Apply the sRGB/D65 PNG tag after color transformation. Preserve the original RW2 separately.
 
 | Verified consumer location | Future action, not this implementation |
 |---|---|
@@ -208,7 +209,7 @@ Prefer PCD metadata plus resolution fields instead of retaining the entire pcd.R
 | internal/convert/discovery.go: Discover, isPCD, PlanBatch | include candidate RAW extensions for discovery, content validation before decode; retain PHOTO_CD/IPE behavior and case-insensitive output collision detection |
 | internal/convert/metadata.go: writeJSONMetadata | add format-aware source metadata, preserve existing PCD schema/compatibility; omit inapplicable resolution instead of inventing it |
 | internal/convert/png.go: encodePNG, pngTextEntries | accept neutral metadata; preserve sRGB tagging only for developed image |
-| cmd/cli/main.go: printInfo, printMetadata, parseFlags | route info to raw.ReadMetadataFile; keep dry-run and PCD flags intact |
+| cmd/cli/main.go: printInfo, printMetadata, parseFlags | route info to rawdecode.ReadMetadataFile; keep dry-run and PCD flags intact |
 | cmd/pcdgui/editor.go: loadEditorSource | future migration of result and PCD-specific preview resolution; no GUI changes now |
 
 A directory with identical basenames .PCD and .RW2 must still trigger existing output collision policy. Do not silently overwrite. Future mixed-format discovery must avoid conventional Photo CD directory shortcuts hiding RAW files. Do not change any consumer source during decoder implementation.
@@ -225,6 +226,13 @@ A directory with identical basenames .PCD and .RW2 must still trigger existing o
 
 ## 9. Manual acceptance criteria
 
+Begin with [docs/Test.RW2](Test.RW2) in the working copy. Verify detection
+on the original and a renamed copy, compare its full sensor raster with
+uncropped reference output, and check its metadata and exact embedded JPEG
+bytes. Record the source checksum before and after the comparison. The
+[validation record](rw2-format.md#manual-validation) records the configuration
+and findings.
+
 Use genuine RAW samples with documented permission, preferably user-provided. Include LX-family aliases where available, exposure and ISO variations, supported aspect modes and orientation. For each sample compare native dimensions, active area, CFA phase, bit depth, calibration and sample values against a trusted reference configured for equivalent unprocessed, uncropped sensor output. Compare the entire raster where representation is equivalent; otherwise explicitly document differences in scaling/cropping and normalize only for comparison. Record sample SHA-256, reference version and comparison outcome. External tools may be used independently by a human for reference validation, never as runtime dependencies. Do not report unverified aliases as tested.
 
 Manually exercise renamed files, normal TIFF/JPEG/PNG, recognized unsupported formats, truncated header/payload, invalid offsets, limits and context cancellation. Confirm source checksum unchanged and no file writes. Measure elapsed time and peak memory for a real 20 MP sample, and concurrent calls with separate readers; no arbitrary performance guarantee. Acceptance requires exact verified sensor samples, no silent JPEG fallback, typed unsupported errors, successful pure-Go build and clear support matrix. If sample-based verification is unavailable, release status must be experimental, not production-ready.
@@ -237,4 +245,4 @@ Manually exercise renamed files, normal TIFF/JPEG/PNG, recognized unsupported fo
 - RawSpeed camera support (lists LX15 and LX9/LX10 aliases): https://darktable-org.github.io/rawspeed/CameraSupport.html
 - Reference implementation candidates for further inspection and license audit: https://github.com/darktable-org/rawspeed and https://github.com/LibRaw/LibRaw . Their existence does not establish a license-compatible port or exact LX codec mapping.
 
-Open: actual camera sample and precise compression variant; calibration provenance; final module license; reliable recognition evidence for each non-Panasonic family. No implementation or build was performed as part of this design. Do not claim validated camera support before acceptance.
+The [implementation record](rw2-format.md) tracks verified encoding and recognition evidence. A genuine DMC-LX9 sample, saturation calibration, and the final module license designation remain open.
